@@ -317,6 +317,7 @@ fn escape_duplicate_families(
                             hdeg.to_radians(),
                             luminance_values,
                             rng,
+                            crate::color_names::channel_is_named(color_name_indices, color_idx),
                         ) {
                             stats.rejected += 1;
                             continue;
@@ -365,10 +366,16 @@ fn try_set_channel_oklch(
     h: f32,
     luminance_values: &[f32],
     rng: &mut StdRng,
+    named: bool,
 ) -> bool {
     let base = color_idx * 3;
     let chroma = chroma.max(DEFAULT_MIN_OKLAB_CHROMA);
-    let (nl, na, nb) = oklch_to_oklab(l.clamp(luminance_values[0], luminance_values[1]), chroma, h);
+    let l = if named {
+        l.clamp(0.0, 1.0)
+    } else {
+        l.clamp(luminance_values[0], luminance_values[1])
+    };
+    let (nl, na, nb) = oklch_to_oklab(l, chroma, h);
     oklab[base] = nl;
     oklab[base + 1] = na.clamp(-0.4, 0.4);
     oklab[base + 2] = nb.clamp(-0.4, 0.4);
@@ -376,8 +383,10 @@ fn try_set_channel_oklch(
     if oklab_chroma(oklab[base + 1], oklab[base + 2]) < DEFAULT_MIN_OKLAB_CHROMA * 0.85 {
         return false;
     }
-    enforce_channel_saturation(oklab, color_idx, rng);
-    oklab_chroma(oklab[base + 1], oklab[base + 2]) >= DEFAULT_MIN_OKLAB_CHROMA * 0.85
+    if !named {
+        enforce_channel_saturation(oklab, color_idx, rng);
+    }
+    oklab_chroma(oklab[base + 1], oklab[base + 2]) >= DEFAULT_MIN_OKLAB_CHROMA * 0.85 || named
 }
 
 /// Polar single-channel + optional pair-targeted proposals.
@@ -470,6 +479,7 @@ pub fn refine_oklch_palette(
                     h,
                     luminance_values,
                     &mut rng,
+                    crate::color_names::channel_is_named(color_name_indices, color_idx),
                 ) {
                     stats.rejected += 1;
                     continue;
@@ -535,6 +545,7 @@ pub fn refine_oklch_palette(
                         h0 + ddeg.to_radians(),
                         luminance_values,
                         &mut rng,
+                        crate::color_names::channel_is_named(color_name_indices, color_idx),
                     ) {
                         stats.rejected += 1;
                         continue;
@@ -583,6 +594,9 @@ pub fn refine_oklch_palette(
 
     let mut fin = StdRng::seed_from_u64(rng_seed.wrapping_add(0x701A_5EED));
     for color_idx in 0..n {
+        if crate::color_names::channel_is_named(color_name_indices, color_idx) {
+            continue;
+        }
         enforce_channel_saturation(oklab, color_idx, &mut fin);
     }
     stats
@@ -738,7 +752,11 @@ pub fn apply_palette_refine_ex(
             )
         }
     };
-    crate::palette_solvers::clamp_oklab_to_luminance_bounds(oklab, luminance_values);
+    crate::palette_solvers::clamp_oklab_to_luminance_bounds(
+        oklab,
+        luminance_values,
+        color_name_indices,
+    );
     stats
 }
 

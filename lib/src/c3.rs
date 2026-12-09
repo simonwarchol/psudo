@@ -124,6 +124,14 @@ impl C3 {
     pub fn get_term_index(&self, term: &str) -> Option<usize> {
         C3_TERM_STRS.iter().position(|&s| s == term)
     }
+
+    /// Top C3 term for a CIELAB point, using the same unfiltered term vector as the objective.
+    /// The score is that term's share of the color's positive term counts.
+    pub fn argmax_term(&self, lab: [f64; 3]) -> Option<(usize, f64)> {
+        let c = self.inner.color_index(lab);
+        let terms = self.inner.color_related_terms(c, Some(1), None, None);
+        terms.first().map(|t| (t.index, t.score))
+    }
 }
 
 pub use rust_c3::{ColorSample, RelatedTerm};

@@ -98,7 +98,7 @@ for (let i = 0; i < nChannels; i++) {
 const luminance = new Uint16Array([60, 92]);
 
 const excluded = ["grey", "white", "lightgrey", "darkgrey", "offwhite"];
-const colorNames = ["red", "", "blue", ""]; // optional C3 hint per channel; "" = none
+const colorNames = ["red", "", "blue", ""]; // C3 name per channel; "" = none
 
 const optimized = await psudo.optimize(
   colors,
@@ -166,8 +166,11 @@ export function usePaletteOptimizer() {
 | Function | Description |
 |----------|-------------|
 | `optimize` | Parallel Nelder–Mead palette optimization → display-encoded sRGB `Float32Array` |
+| `optimize_with_status` | Same colors as `optimize`, plus per-channel name status |
+| `color_names` | The 153 accepted C3 terms |
+| `name_color(r, g, b)` | Best C3 term for a display sRGB triple in 0–255, with its probability |
 | `calculate_palette_loss` | Loss breakdown object for a palette + intensities |
-| `channel_gmm` | Per-channel GMM contrast limits from raw `Uint16Array` data; optional `subsample` (default 40000), `tol` (1e-6), `max_iter` (1000) |
+| `channel_gmm` | Per-channel GMM contrast limits from raw `Uint16Array` data; optional `subsample` (default 40000), `tol` (1e-6), `max_iter` (1000), `n_runs` (10) |
 | `ln` | Log transform of intensity data |
 | `optimize_in_lens` | Lens-local confusion metric (scalar) |
 
@@ -200,6 +203,14 @@ console.log(loss.perceptual_distance, loss.name_distance, loss.min_display_rgb_d
 | `signal` | — | Optional `AbortSignal`; rejects with `AbortError`, stops dispatching restarts, and replaces busy pool workers |
 
 Callers pass `luminance_values` as OKLab L × 100; the study / app default is `[60, 92]`.
+
+### Color names
+
+`color_names[i]` asks channel `i` to read as that C3 term. Names are case-insensitive, and spaces and hyphens are ignored (`"Light Blue"` is `lightblue`). `""` means no name. An unknown string does not move the search; `optimize_with_status` reports it as `unknown-name`.
+
+A name is met when that channel's C3 argmax — the top related term, with no salience filter — is the requested term. The objective charges a penalty large enough that separation cannot buy its way off a feasible name. Unnamed channels stay inside the lightness band. A named channel uses an in-band swatch when one exists, and may leave the band when it does not: C3's magenta is dark, and white sits at L = 1. Named channels may also fall below the saturation floor, so those colors are not repainted. `unmet-infeasible` means no color in the OKLab search box has that argmax, or the channel is locked to a different color. Two channels may share a name; each is `met` when it reads as that name. `unmet-conflict` means a later channel could not be given a distinct swatch of a name that does exist.
+
+`optimize` itself is unchanged when every name is blank, and its return type is unchanged when names are set. Status comes back from `optimize_with_status`.
 
 On **native** builds, multistarts run in parallel via `rayon`. In the browser, `optimize()` parallelizes the same multistarts across workers (`setParallelMultistart(false)` falls back to one sequential WASM run per call).
 
