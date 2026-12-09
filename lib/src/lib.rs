@@ -36,10 +36,7 @@ pub mod c3;
 
 #[cfg(test)]
 mod c3_migration_tests;
-#[cfg(test)]
-mod color_name_tests;
 
-mod color_names;
 mod palette_solvers;
 
 pub use palette_diagnostics::{
@@ -49,8 +46,8 @@ pub use palette_diagnostics::{
     SeedCandidate, EARTH_TONE_TERMS,
 };
 pub use palette_objective::{
-    current_min_name_weight, current_objective_mode, with_objective_mode, PaletteObjectiveMode,
-    MIN_NAME_DISTANCE_WEIGHT, MIN_OKLAB_DISTANCE, OKLAB_PERCEPTUAL_SCALE,
+    current_min_name_weight, current_objective_mode, with_objective_mode,
+    PaletteObjectiveMode, MIN_NAME_DISTANCE_WEIGHT, MIN_OKLAB_DISTANCE, OKLAB_PERCEPTUAL_SCALE,
 };
 pub use palette_refine::{
     apply_palette_refine, apply_palette_refine_ex, oklab_to_oklch, oklch_to_oklab,
@@ -463,22 +460,6 @@ fn random_saturated_oklab_ab(rng: &mut impl Rng, min_chroma: f32) -> (f32, f32) 
     (chroma * angle.cos(), chroma * angle.sin())
 }
 
-/// Unnamed channels stay in the caller's lightness band. Named channels may use L ∈ [0, 1].
-fn clamp_named_l(
-    l: f32,
-    luminance_values: &[f32],
-    color_name_indices: &[f32],
-    channel: usize,
-) -> f32 {
-    if color_names::channel_is_named(color_name_indices, channel) {
-        l.clamp(0.0, 1.0)
-    } else if luminance_values.len() >= 2 {
-        l.clamp(luminance_values[0], luminance_values[1])
-    } else {
-        l
-    }
-}
-
 /// Hard floor on saturation in OKLab and in linear sRGB (post-gamma appearance).
 pub(crate) fn enforce_channel_saturation(
     oklab_flat: &mut [f32],
@@ -555,19 +536,10 @@ fn scale_budget_for_channels(base: u32, n_channels: usize) -> u32 {
     ((base as u64 * n) / 3).max(1) as u32
 }
 
-fn enforce_all_channel_saturation(
-    oklab: &mut [f32],
-    locked_colors: &[bool],
-    color_name_indices: &[f32],
-    rng: &mut impl Rng,
-) {
+fn enforce_all_channel_saturation(oklab: &mut [f32], locked_colors: &[bool], rng: &mut impl Rng) {
     let n = oklab.len() / 3;
     for color_idx in 0..n {
         if locked_colors.get(color_idx).copied().unwrap_or(false) {
-            continue;
-        }
-        // A requested name may be dull (white, brown). The floor would repaint it.
-        if color_names::channel_is_named(color_name_indices, color_idx) {
             continue;
         }
         enforce_channel_saturation(oklab, color_idx, rng);
@@ -605,7 +577,6 @@ pub(crate) fn polish_oklab_palette(
         oklab,
         luminance_values,
         locked_colors,
-        color_name_indices,
     );
     let schedules: &[([f32; 3], [f32; 3])] = if fast {
         &[([0.022, 0.009, 0.004], [0.032, 0.014, 0.006])]
@@ -638,12 +609,8 @@ pub(crate) fn polish_oklab_palette(
                                 let mut trial = oklab.clone();
                                 trial[base + comp] += sign * step;
                                 if comp == 0 {
-                                    trial[base] = clamp_named_l(
-                                        trial[base],
-                                        luminance_values,
-                                        color_name_indices,
-                                        color_idx,
-                                    );
+                                    trial[base] =
+                                        trial[base].clamp(luminance_values[0], luminance_values[1]);
                                 } else {
                                     trial[base + comp] = trial[base + comp].clamp(-0.4, 0.4);
                                 }
@@ -652,9 +619,7 @@ pub(crate) fn polish_oklab_palette(
                                         .wrapping_add(comp as u64)
                                         .wrapping_add(trial[base + 1].to_bits() as u64),
                                 );
-                                if !color_names::channel_is_named(color_name_indices, color_idx) {
-                                    enforce_channel_saturation(&mut trial, color_idx, &mut rng);
-                                }
+                                enforce_channel_saturation(&mut trial, color_idx, &mut rng);
                                 let trial_cost = cost(&trial);
                                 if trial_cost + 1e-7 < base_cost {
                                     if best.as_ref().map_or(true, |(_, c)| trial_cost < *c) {
@@ -673,7 +638,7 @@ pub(crate) fn polish_oklab_palette(
         }
     }
     let mut polish_rng = StdRng::seed_from_u64(0x50C1_4E1A_DEAD);
-    enforce_all_channel_saturation(oklab, locked_colors, color_name_indices, &mut polish_rng);
+    enforce_all_channel_saturation(oklab, locked_colors, &mut polish_rng);
 }
 
 /// Random single-channel jitters + polish; escapes shallow SA local minima.
@@ -714,14 +679,12 @@ pub(crate) fn refine_oklab_palette(
         let base = color_idx * 3;
         let mut trial = oklab.clone();
         trial[base] += rng.gen_range(-0.05f32..0.05f32);
-        trial[base] = clamp_named_l(trial[base], luminance_values, color_name_indices, color_idx);
+        trial[base] = trial[base].clamp(luminance_values[0], luminance_values[1]);
         trial[base + 1] += rng.gen_range(-0.08f32..0.08f32);
         trial[base + 2] += rng.gen_range(-0.08f32..0.08f32);
         trial[base + 1] = trial[base + 1].clamp(-0.4, 0.4);
         trial[base + 2] = trial[base + 2].clamp(-0.4, 0.4);
-        if !color_names::channel_is_named(color_name_indices, color_idx) {
-            enforce_channel_saturation(&mut trial, color_idx, &mut rng);
-        }
+        enforce_channel_saturation(&mut trial, color_idx, &mut rng);
         let trial_cost = evaluate_palette_objective_breakdown_with_excluded_set(
             c3,
             &trial,
@@ -1066,7 +1029,6 @@ pub fn ln(array: &[u16]) -> Vec<f32> {
 const DEFAULT_GMM_SUBSAMPLE: usize = 40_000;
 const DEFAULT_GMM_TOLERANCE: f32 = 1e-6;
 const DEFAULT_GMM_MAX_ITER: u64 = 1000;
-const DEFAULT_GMM_N_RUNS: u64 = 10;
 /// Soft floor: 3-component GMM needs enough distinct positive samples.
 const MIN_GMM_POSITIVE_SAMPLES: usize = 16;
 const MIN_GMM_UNIQUE_POSITIVES: usize = 3;
@@ -1090,7 +1052,6 @@ pub fn channel_gmm(
     subsample: Option<u32>,
     tol: Option<f32>,
     max_iter: Option<u32>,
-    n_runs: Option<u32>,
 ) -> Vec<f32> {
     let subsample = subsample
         .map(|n| n as usize)
@@ -1100,10 +1061,6 @@ pub fn channel_gmm(
     let max_iter = max_iter
         .map(|n| n as u64)
         .unwrap_or(DEFAULT_GMM_MAX_ITER)
-        .max(1);
-    let n_runs = n_runs
-        .map(|n| n as u64)
-        .unwrap_or(DEFAULT_GMM_N_RUNS)
         .max(1);
 
     let sampled_array = if array.len() > subsample {
@@ -1168,7 +1125,7 @@ pub fn channel_gmm(
     let dataset = Dataset::from(vals_log.insert_axis(Axis(1)));
 
     let gmm_result = GaussianMixtureModel::params(3)
-        .n_runs(n_runs)
+        .n_runs(10)
         .tolerance(tol)
         .max_n_iterations(max_iter)
         .init_method(linfa_clustering::GmmInitMethod::Random)
@@ -1390,16 +1347,9 @@ impl LockedPins {
         }
     }
 
-    /// Saturation floor that is a no-op on locked channels and on named channels.
-    /// The locked-channel reroll is what drifted hues. A requested name may be dull.
-    pub(crate) fn enforce_saturation_named(
-        &self,
-        oklab: &mut [f32],
-        channel: usize,
-        color_name_indices: &[f32],
-        rng: &mut impl Rng,
-    ) {
-        if self.is_locked(channel) || color_names::channel_is_named(color_name_indices, channel) {
+    /// Saturation floor that is a no-op on locked channels: that reroll is what drifted hues.
+    pub(crate) fn enforce_saturation(&self, oklab: &mut [f32], channel: usize, rng: &mut impl Rng) {
+        if self.is_locked(channel) {
             return;
         }
         enforce_channel_saturation(oklab, channel, rng);
@@ -1494,9 +1444,22 @@ pub(crate) fn term_loss(
         }
     }
 
-    if color_names::any_named(color_name_indices) {
-        loss +=
-            color_names::name_match_adjustment(palette_terms, excluded_colors, color_name_indices);
+    let any_named = color_name_indices.iter().any(|&x| x >= 0.0);
+    if any_named {
+        let mut iter = 0;
+        for term in palette_terms {
+            if iter >= color_name_indices.len() || color_name_indices[iter] < 0.0 {
+                iter += 1;
+                continue;
+            }
+            let want = color_name_indices[iter] as usize;
+            for rt in term {
+                if rt.index == want {
+                    loss -= rt.score;
+                }
+            }
+            iter += 1;
+        }
     }
 
     loss as f32
@@ -1590,7 +1553,6 @@ impl CostFunction for Loss {
             crate::palette_solvers::clamp_oklab_to_luminance_bounds(
                 clamped,
                 &self.luminance_values,
-                &self.color_name_indices,
             );
             // Clamp first, pin second: a luminance window the caller passed must not move a
             // color the caller locked. The pin is the last word on locked coordinates.
@@ -1640,19 +1602,13 @@ impl Anneal for Loss {
                     let val = rng.sample(Uniform::new_inclusive(-step, step));
                     param_n[idx] += val;
                     if i == 0 {
-                        param_n[idx] = clamp_named_l(
-                            param_n[idx],
-                            &self.luminance_values,
-                            &self.color_name_indices,
-                            color_idx,
-                        );
+                        param_n[idx] =
+                            param_n[idx].clamp(self.luminance_values[0], self.luminance_values[1]);
                     } else {
                         param_n[idx] = param_n[idx].clamp(-0.4, 0.4);
                     }
                 }
-                if !color_names::channel_is_named(&self.color_name_indices, color_idx) {
-                    enforce_channel_saturation(&mut param_n, color_idx, &mut *rng);
-                }
+                enforce_channel_saturation(&mut param_n, color_idx, &mut *rng);
             }
         }
         Ok(param_n)
@@ -1700,15 +1656,6 @@ pub(crate) fn annealing(
         }
     };
     pins.apply_oklab(&mut start_param);
-    color_names::apply_name_seeds(
-        &mut start_param,
-        pins.mask(),
-        luminance_values,
-        c3.as_ref(),
-        color_name_indices,
-        0,
-    );
-    pins.apply_oklab(&mut start_param);
 
     let cost_function = Loss::new(
         pins.clone(),
@@ -1736,24 +1683,12 @@ pub(crate) fn annealing(
         &mut best_param,
         luminance_values,
         pins.mask(),
-        color_name_indices,
     );
     pins.apply_oklab(&mut best_param);
     let excluded_set: HashSet<usize> = excluded_colors_indices
         .iter()
         .map(|&x| x as usize)
         .collect();
-    color_names::repair_named_channels(
-        &mut best_param,
-        pins.mask(),
-        luminance_values,
-        c3.as_ref(),
-        &intensity_array,
-        spatial_w,
-        &excluded_set,
-        color_name_indices,
-    );
-    pins.apply_oklab(&mut best_param);
     let best_cost = evaluate_palette_objective_breakdown_with_excluded_set(
         c3.as_ref(),
         &best_param,
@@ -1852,7 +1787,16 @@ fn build_palette_opt_context(
             excluded_colors_indices.push(index as f32);
         }
     }
-    let color_name_indices = color_names::color_name_indices(&c3_eval, &color_names, n_channels);
+    let mut color_name_indices = Vec::new();
+    for color in color_names {
+        if color.is_empty() {
+            color_name_indices.push(-1.0f32);
+            continue;
+        }
+        if let Some(index) = c3_eval.get_term_index(&color) {
+            color_name_indices.push(index as f32);
+        }
+    }
     let intensity_arc = Arc::new(intensity_array);
     let spatial_w = if include_overlap && intensity_arc.nrows() > 0 {
         SPATIAL_CONFUSION_WEIGHT
@@ -2070,17 +2014,6 @@ fn finalize_palette_with_context(
         &ctx.excluded_set,
         &ctx.color_name_indices,
         ctx.base_seed.wrapping_add(0xA11CE),
-    );
-    ctx.pins.apply_oklab(&mut best_oklab);
-    color_names::repair_named_channels(
-        &mut best_oklab,
-        ctx.pins.mask(),
-        &ctx.float_luminance_values,
-        &ctx.c3_eval,
-        &ctx.intensity_arc,
-        ctx.spatial_w,
-        &ctx.excluded_set,
-        &ctx.color_name_indices,
     );
     ctx.pins.apply_oklab(&mut best_oklab);
     let breakdown = evaluate_palette_objective_breakdown_with_excluded_set(
@@ -2388,7 +2321,7 @@ fn run_nm_multistart_attempt(
             // Argmin NelderMead can error on degenerate simplex / NaN costs; keep searching.
             eprintln!("[psudo] nelder-mead restart {restart} failed: {err}; using init");
             let mut rng = StdRng::seed_from_u64(init_seed);
-            let mut fallback = if nm_params.force_random_nm_init {
+            let fallback = if nm_params.force_random_nm_init {
                 random_initial_oklab(start_oklab, locked_colors, luminance_values, &mut rng)
             } else {
                 sa_initial_oklab_for_restart(
@@ -2400,14 +2333,6 @@ fn run_nm_multistart_attempt(
                     &mut rng,
                 )
             };
-            color_names::apply_name_seeds(
-                &mut fallback,
-                locked_colors,
-                luminance_values,
-                c3_eval,
-                color_name_indices,
-                restart,
-            );
             let cost = evaluate_palette_objective_breakdown_with_excluded_set(
                 c3_eval,
                 &fallback,
@@ -2440,16 +2365,6 @@ fn run_nm_multistart_attempt(
             false,
         );
     }
-    color_names::repair_named_channels(
-        &mut candidate,
-        locked_colors,
-        luminance_values,
-        c3_eval,
-        intensity_arc,
-        spatial_w,
-        excluded_set,
-        color_name_indices,
-    );
     let polish_ms = polish_started.elapsed().as_secs_f64() * 1000.0;
     let polish_objective_evaluations = palette_eval::objective_eval_count()
         .wrapping_sub(polish_eval_start)
@@ -2885,18 +2800,6 @@ fn finished_pipeline_result(
         &mut best_oklab,
         &ctx.float_luminance_values,
         ctx.pins.mask(),
-        &ctx.color_name_indices,
-    );
-    ctx.pins.apply_oklab(&mut best_oklab);
-    color_names::repair_named_channels(
-        &mut best_oklab,
-        ctx.pins.mask(),
-        &ctx.float_luminance_values,
-        &ctx.c3_eval,
-        &ctx.intensity_arc,
-        ctx.spatial_w,
-        &ctx.excluded_set,
-        &ctx.color_name_indices,
     );
     ctx.pins.apply_oklab(&mut best_oklab);
     let srgb_linear = oklab_to_display_srgb(&best_oklab, &ctx.pins);
@@ -2999,7 +2902,16 @@ pub fn optimize_palette_with_solver(
             excluded_colors_indices.push(index as f32);
         }
     }
-    let color_name_indices = color_names::color_name_indices(&c3_eval, &color_names, n_channels);
+    let mut color_name_indices = Vec::new();
+    for color in color_names {
+        if color.is_empty() {
+            color_name_indices.push(-1.0f32);
+            continue;
+        }
+        if let Some(index) = c3_eval.get_term_index(&color) {
+            color_name_indices.push(index as f32);
+        }
+    }
     let intensity_arc = Arc::new(intensity_array);
     let spatial_w = if include_overlap && intensity_arc.nrows() > 0 {
         SPATIAL_CONFUSION_WEIGHT
@@ -3067,17 +2979,6 @@ pub fn optimize_palette_with_solver(
         base_seed,
     );
     pins.apply_oklab(&mut best_oklab);
-    color_names::repair_named_channels(
-        &mut best_oklab,
-        pins.mask(),
-        &float_luminance_values,
-        &c3_eval,
-        &intensity_arc,
-        spatial_w,
-        &excluded_set,
-        &color_name_indices,
-    );
-    pins.apply_oklab(&mut best_oklab);
     let srgb_linear = oklab_to_display_srgb(&best_oklab, &pins);
 
     OptimizePipelineResult {
@@ -3142,181 +3043,6 @@ impl OptimizeMetricsResult {
     #[wasm_bindgen(getter)]
     pub fn min_display_rgb_distance(&self) -> f32 {
         self.min_display_rgb_distance
-    }
-}
-
-/// Accepted C3 color-name terms, in vocabulary order.
-#[wasm_bindgen]
-pub fn color_names() -> Vec<String> {
-    color_names::accepted_color_names()
-}
-
-/// Best C3 term for a display sRGB triple. `r`, `g`, `b` are 0–255.
-#[wasm_bindgen]
-pub struct NameColor {
-    term: String,
-    probability: f32,
-}
-
-#[wasm_bindgen]
-impl NameColor {
-    #[wasm_bindgen(getter)]
-    pub fn term(&self) -> String {
-        self.term.clone()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn probability(&self) -> f32 {
-        self.probability
-    }
-}
-
-#[wasm_bindgen]
-pub fn name_color(r: f64, g: f64, b: f64) -> NameColor {
-    let (term, probability) = color_names::name_srgb(r, g, b);
-    NameColor { term, probability }
-}
-
-/// Per-channel name status for an already-optimized display sRGB palette (0–1).
-///
-/// `name_status[i]` is `""` (no name), `met`, `unmet-infeasible`, `unmet-conflict`,
-/// or `unknown-name`. `reads_as[i]` is the C3 argmax of that channel.
-#[wasm_bindgen]
-pub struct ColorNameStatusReport {
-    name_status: Vec<String>,
-    reads_as: Vec<String>,
-    name_probability: Vec<f32>,
-}
-
-#[wasm_bindgen]
-impl ColorNameStatusReport {
-    #[wasm_bindgen(getter)]
-    pub fn name_status(&self) -> Vec<String> {
-        self.name_status.clone()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn reads_as(&self) -> Vec<String> {
-        self.reads_as.clone()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn name_probability(&self) -> Vec<f32> {
-        self.name_probability.clone()
-    }
-}
-
-fn pack_name_reports(reports: Vec<color_names::ChannelNameReport>) -> ColorNameStatusReport {
-    let mut name_status = Vec::with_capacity(reports.len());
-    let mut reads_as = Vec::with_capacity(reports.len());
-    let mut name_probability = Vec::with_capacity(reports.len());
-    for report in reports {
-        name_status.push(report.status);
-        reads_as.push(report.reads_as);
-        name_probability.push(report.probability);
-    }
-    ColorNameStatusReport {
-        name_status,
-        reads_as,
-        name_probability,
-    }
-}
-
-#[wasm_bindgen]
-pub fn color_name_status(
-    srgb: &[f32],
-    locked_colors: &[u16],
-    luminance_values: &[u16],
-    names: Vec<String>,
-) -> ColorNameStatusReport {
-    pack_name_reports(color_names::reports_for_srgb(
-        srgb,
-        &names,
-        locked_colors,
-        luminance_values,
-    ))
-}
-
-/// Same search as [`optimize`], plus per-channel name status.
-///
-/// A named channel prefers the caller's lightness band and may leave it when no in-band
-/// color has that C3 argmax (magenta is dark; white is L = 1). Unnamed channels stay in
-/// the band. `met` means the channel's C3 argmax is the requested term.
-/// `unmet-infeasible` means no swatch in the OKLab search box reads as that name, or the
-/// channel is locked to a different color. `unmet-conflict` means the name is possible but
-/// every distinct swatch is already used by another channel with the same name.
-/// `unknown-name` is ignored by the search. Callers that pass no names get the same colors
-/// as [`optimize`].
-#[wasm_bindgen]
-pub struct OptimizeStatusResult {
-    srgb_linear: Vec<f32>,
-    name_status: Vec<String>,
-    reads_as: Vec<String>,
-    name_probability: Vec<f32>,
-}
-
-#[wasm_bindgen]
-impl OptimizeStatusResult {
-    #[wasm_bindgen(getter)]
-    pub fn srgb_linear(&self) -> Vec<f32> {
-        self.srgb_linear.clone()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn name_status(&self) -> Vec<String> {
-        self.name_status.clone()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn reads_as(&self) -> Vec<String> {
-        self.reads_as.clone()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn name_probability(&self) -> Vec<f32> {
-        self.name_probability.clone()
-    }
-}
-
-#[wasm_bindgen]
-#[allow(clippy::too_many_arguments)]
-pub fn optimize_with_status(
-    colors: &[u16],
-    locked_colors: &[u16],
-    intensities: &[u16],
-    contrast_limits: &[u16],
-    luminance_values: &[u16],
-    excluded_colors: Vec<String>,
-    names: Vec<String>,
-    max_iters: Option<u32>,
-    confusion_baseline_samples: Option<u32>,
-    include_spatial_channel_overlap: Option<bool>,
-    num_restarts: Option<u32>,
-) -> OptimizeStatusResult {
-    let srgb_linear = optimize(
-        colors,
-        locked_colors,
-        intensities,
-        contrast_limits,
-        luminance_values,
-        excluded_colors,
-        names.clone(),
-        max_iters,
-        confusion_baseline_samples,
-        include_spatial_channel_overlap,
-        num_restarts,
-    );
-    let packed = pack_name_reports(color_names::reports_for_srgb(
-        &srgb_linear,
-        &names,
-        locked_colors,
-        luminance_values,
-    ));
-    OptimizeStatusResult {
-        srgb_linear,
-        name_status: packed.name_status,
-        reads_as: packed.reads_as,
-        name_probability: packed.name_probability,
     }
 }
 
@@ -3424,8 +3150,19 @@ fn color_only_loss(
             excluded_colors_indices.push(index as f32);
         }
     }
-    let color_name_indices =
-        color_names::color_name_indices(&c3_instance, &color_names, oklab_colors.len() / 3);
+    let mut color_name_indices = Vec::new();
+
+    for color in color_names {
+        if color == "" {
+            color_name_indices.push(-1 as f32);
+            continue;
+        }
+        let analyzed_color = c3_instance.get_term_index(&color);
+        // if color is some, push
+        if let Some(index) = analyzed_color {
+            color_name_indices.push(index as f32);
+        }
+    }
 
     let excluded_set: HashSet<usize> = excluded_colors_indices
         .iter()

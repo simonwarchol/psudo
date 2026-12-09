@@ -10,13 +10,12 @@ export function setWorkerPoolSize(size: number): void;
 
 export function ln(array: Uint16Array): Promise<Float32Array>;
 
-/** Defaults: subsample=40000, tol=1e-6, max_iter=1000, n_runs=10 */
+/** Defaults: subsample=40000, tol=1e-6, max_iter=1000 */
 export function channel_gmm(
   array: Uint16Array,
   subsample?: number,
   tol?: number,
-  max_iter?: number,
-  n_runs?: number
+  max_iter?: number
 ): Promise<Float32Array>;
 
 /** Returns display-encoded sRGB values in [0, 1]. WASM defaults: max_iters=2700, confusion=32, spatial=false, num_restarts=18 (× n/3, max 40). luminance_values: recommended [60, 92] (OKLab L × 100). */
@@ -115,50 +114,6 @@ export function calculate_palette_loss(
   color_names: string[],
   include_spatial_channel_overlap?: boolean
 ): Promise<Record<string, number>>;
-
-export type ColorNameStatus =
-  | ""
-  | "met"
-  | "unmet-infeasible"
-  | "unmet-conflict"
-  | "unknown-name";
-
-export interface OptimizeStatusResult {
-  /** Display-encoded sRGB in [0, 1], same array `optimize` returns. */
-  srgb_linear: Float32Array;
-  /** Per channel. `""` when the caller passed no name. */
-  name_status: ColorNameStatus[];
-  /** C3 argmax of each returned color. */
-  reads_as: string[];
-  /** Probability of `reads_as`. */
-  name_probability: Float32Array;
-}
-
-/** Same search as `optimize`, plus per-channel name status. See the README for the name rules. */
-export function optimize_with_status(
-  colors: Uint16Array,
-  locked_colors: Uint16Array,
-  intensities: Uint16Array,
-  contrast_limits: Uint16Array,
-  luminance_values: Uint16Array,
-  excluded_colors: string[],
-  color_names: string[],
-  max_iters?: number,
-  confusion_baseline_samples?: number,
-  include_spatial_channel_overlap?: boolean,
-  num_restarts?: number,
-  signal?: AbortSignal
-): Promise<OptimizeStatusResult>;
-
-/** The 153 C3 color-name terms, in vocabulary order. */
-export function color_names(): Promise<string[]>;
-
-/** Best C3 term for display sRGB in 0–255. */
-export function name_color(
-  r: number,
-  g: number,
-  b: number
-): Promise<{ term: string; probability: number }>;
 
 export function optimize_in_lens(
   intensities: Uint16Array,
