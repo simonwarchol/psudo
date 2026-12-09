@@ -168,6 +168,7 @@ export function usePaletteOptimizer() {
 | `optimize` | Parallel Nelder–Mead palette optimization → display-encoded sRGB `Float32Array` |
 | `optimize_with_status` | Same colors as `optimize`, plus per-channel name status |
 | `color_names` | The 153 accepted C3 terms |
+| `reachable_color_names` | The terms an 8-bit color can actually read as |
 | `name_color(r, g, b)` | Best C3 term for a display sRGB triple in 0–255, with its probability |
 | `calculate_palette_loss` | Loss breakdown object for a palette + intensities |
 | `channel_gmm` | Per-channel GMM contrast limits from raw `Uint16Array` data; optional `subsample` (default 40000), `tol` (1e-6), `max_iter` (1000), `n_runs` (10) |
@@ -208,7 +209,7 @@ Callers pass `luminance_values` as OKLab L × 100; the study / app default is `[
 
 `color_names[i]` asks channel `i` to read as that C3 term. Names are case-insensitive, and spaces and hyphens are ignored (`"Light Blue"` is `lightblue`). `""` means no name. An unknown string does not move the search; `optimize_with_status` reports it as `unknown-name`.
 
-A name is met when that channel's C3 argmax — the top related term, with no salience filter — is the requested term. The objective charges a penalty large enough that separation cannot buy its way off a feasible name. Unnamed channels stay inside the lightness band. A named channel uses an in-band swatch when one exists, and may leave the band when it does not: C3's magenta is dark, and white sits at L = 1. Named channels may also fall below the saturation floor, so those colors are not repainted. `unmet-infeasible` means no color in the OKLab search box has that argmax, or the channel is locked to a different color. Two channels may share a name; each is `met` when it reads as that name. `unmet-conflict` means a later channel could not be given a distinct swatch of a name that does exist.
+A name is met when the 8-bit sRGB color's C3 argmax — the top related term, with no salience filter — is the requested term. The returned channel is that byte color (`n / 255`), so rounding it again does not change the name. The objective charges a penalty large enough that separation cannot buy its way off a feasible name. Unnamed channels stay inside the lightness band and are left as floats. A named channel uses an in-band swatch when one exists, and may leave the band when it does not: C3's magenta is dark, and white sits at L = 1. Named channels may also fall below the saturation floor, so those colors are not repainted. `color_names()` is the whole vocabulary. `reachable_color_names()` is the subset that is the argmax of some 8-bit color; the rest are `unmet-infeasible` (hotpink, skyblue, gold, and the other terms a byte never reads as). `unmet-infeasible` also means the channel is locked to a different color. Two channels may share a name; each is `met` when it reads as that name. `unmet-conflict` means a later channel could not be given a distinct swatch of a name that does exist.
 
 `optimize` itself is unchanged when every name is blank, and its return type is unchanged when names are set. Status comes back from `optimize_with_status`.
 

@@ -210,8 +210,7 @@ fn min_name_term_is_worse_for_two_pinks_than_rgb() {
     // Flat OKLab: two near-pinks + green vs spread RGB-ish triad.
     let two_pinks = vec![0.62, 0.20, 0.14, 0.58, 0.18, 0.10, 0.55, -0.18, 0.10];
     let rgb = vec![0.55, 0.22, 0.06, 0.55, -0.18, 0.10, 0.50, -0.03, -0.20];
-    let pinks =
-        evaluate_palette_objective_breakdown(&c3, &two_pinks, &intensity, 0.0, &[], &names);
+    let pinks = evaluate_palette_objective_breakdown(&c3, &two_pinks, &intensity, 0.0, &[], &names);
     let spread = evaluate_palette_objective_breakdown(&c3, &rgb, &intensity, 0.0, &[], &names);
     assert!(
         pinks.minus_min_color_name_distance < 0.0,

@@ -1418,6 +1418,18 @@ impl LockedPins {
     }
 }
 
+/// OKLab → display-encoded sRGB. Named free channels are then exact 8-bit values.
+fn emit_display_srgb(
+    oklab: &[f32],
+    pins: &LockedPins,
+    luminance: &[f32],
+    color_name_indices: &[f32],
+) -> Vec<f32> {
+    let mut srgb = oklab_to_display_srgb(oklab, pins);
+    color_names::snap_named_srgb(&mut srgb, pins.mask(), luminance, color_name_indices);
+    srgb
+}
+
 /// OKLab → display-encoded sRGB with locked channels pinned to the caller's input bytes.
 fn oklab_to_display_srgb(oklab: &[f32], pins: &LockedPins) -> Vec<f32> {
     let mut srgb: Vec<f32> = oklab
@@ -2095,7 +2107,12 @@ fn finalize_palette_with_context(
     let refine_objective_evaluations = palette_eval::objective_eval_count()
         .wrapping_sub(refine_eval_start)
         .min(u32::MAX as u64) as u32;
-    let srgb_linear = oklab_to_display_srgb(&best_oklab, &ctx.pins);
+    let srgb_linear = emit_display_srgb(
+        &best_oklab,
+        &ctx.pins,
+        &ctx.float_luminance_values,
+        &ctx.color_name_indices,
+    );
     FinalizedPaletteProfile {
         srgb_linear,
         oklab: best_oklab,
@@ -2899,7 +2916,12 @@ fn finished_pipeline_result(
         &ctx.color_name_indices,
     );
     ctx.pins.apply_oklab(&mut best_oklab);
-    let srgb_linear = oklab_to_display_srgb(&best_oklab, &ctx.pins);
+    let srgb_linear = emit_display_srgb(
+        &best_oklab,
+        &ctx.pins,
+        &ctx.float_luminance_values,
+        &ctx.color_name_indices,
+    );
 
     OptimizePipelineResult {
         srgb_linear,
@@ -3078,7 +3100,12 @@ pub fn optimize_palette_with_solver(
         &color_name_indices,
     );
     pins.apply_oklab(&mut best_oklab);
-    let srgb_linear = oklab_to_display_srgb(&best_oklab, &pins);
+    let srgb_linear = emit_display_srgb(
+        &best_oklab,
+        &pins,
+        &float_luminance_values,
+        &color_name_indices,
+    );
 
     OptimizePipelineResult {
         srgb_linear,
@@ -3146,9 +3173,18 @@ impl OptimizeMetricsResult {
 }
 
 /// Accepted C3 color-name terms, in vocabulary order.
+///
+/// This is the whole vocabulary. Only [`reachable_color_names`] can come back `met`.
 #[wasm_bindgen]
 pub fn color_names() -> Vec<String> {
     color_names::accepted_color_names()
+}
+
+/// C3 terms that are the argmax of some 8-bit sRGB color. The rest of [`color_names`]
+/// are `unmet-infeasible`.
+#[wasm_bindgen]
+pub fn reachable_color_names() -> Vec<String> {
+    color_names::reachable_color_names()
 }
 
 /// Best C3 term for a display sRGB triple. `r`, `g`, `b` are 0–255.
@@ -3241,9 +3277,10 @@ pub fn color_name_status(
 ///
 /// A named channel prefers the caller's lightness band and may leave it when no in-band
 /// color has that C3 argmax (magenta is dark; white is L = 1). Unnamed channels stay in
-/// the band. `met` means the channel's C3 argmax is the requested term.
-/// `unmet-infeasible` means no swatch in the OKLab search box reads as that name, or the
-/// channel is locked to a different color. `unmet-conflict` means the name is possible but
+/// the band. `met` means the 8-bit color's C3 argmax is the requested term, and the
+/// returned channel is that byte color (`n / 255`).
+/// `unmet-infeasible` means no 8-bit swatch reads as that name, or the channel is locked
+/// to a different color. `unmet-conflict` means the name is possible but
 /// every distinct swatch is already used by another channel with the same name.
 /// `unknown-name` is ignored by the search. Callers that pass no names get the same colors
 /// as [`optimize`].

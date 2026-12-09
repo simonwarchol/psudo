@@ -1,11 +1,13 @@
 //! Per-channel C3 color names.
 //!
 //! A name is a constraint on that channel's C3 argmax (the top related term, no salience
-//! filter). Unnamed channels stay inside the caller's OKLab lightness band. A named channel
-//! prefers an in-band swatch and may leave the band when no in-band color has that argmax
-//! (magenta is dark; white is L = 1). A name with no swatch in the OKLab search box is
-//! `unmet-infeasible`. Named channels may miss the saturation floor, so achromatic and dark
-//! names are not repainted.
+//! filter), judged on the 8-bit sRGB color callers draw. The returned channel is
+//! `round(rgb * 255) / 255`, so `met` holds for `name_color` of those bytes. Unnamed
+//! channels stay inside the caller's OKLab lightness band and are not quantized. A named
+//! channel prefers an in-band swatch and may leave the band when no in-band color has that
+//! argmax (magenta is dark; white is L = 1). A name that is not the argmax of any 8-bit
+//! color is `unmet-infeasible`. Named channels may miss the saturation floor, so
+//! achromatic and dark names are not repainted.
 //!
 //! Repeated names: each channel should read as that name. Seeding and repair prefer an
 //! 8-bit swatch not already used by an earlier channel with the same name. If every in-band
@@ -20,7 +22,6 @@
 //! palette could outscore it; scale the penalty with pair count if that shows up.
 
 use crate::c3::C3;
-use crate::palette_eval::lab_from_display_clipped_oklab;
 use crate::{evaluate_palette_objective_breakdown_with_excluded_set, OccupancySketch};
 use palette::{FromColor, Oklab, Srgb};
 use rust_c3::{RelatedTerm, C3_TERM_STRS};
@@ -41,6 +42,8 @@ struct Shade {
     a: f32,
     b: f32,
     score: f32,
+    /// 8-bit sRGB whose C3 argmax is this shade's term. This is the color we return.
+    rgb: [u8; 3],
 }
 
 /// Case-insensitive. Spaces and hyphens are ignored (`"Light-Blue"` → `lightblue`).
@@ -53,6 +56,17 @@ pub fn normalize_color_name(raw: &str) -> String {
 
 pub fn accepted_color_names() -> Vec<String> {
     C3_TERM_STRS.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// Terms that are the C3 argmax of some 8-bit sRGB color we can place.
+/// The other accepted terms are real words and still `unmet-infeasible`.
+pub fn reachable_color_names() -> Vec<String> {
+    catalog()
+        .iter()
+        .enumerate()
+        .filter(|(_, shades)| !shades.is_empty())
+        .map(|(idx, _)| C3_TERM_STRS[idx].to_string())
+        .collect()
 }
 
 /// One index per channel. `-1` is unnamed or unknown. Longer name lists are truncated.
@@ -163,21 +177,16 @@ fn build_catalog() -> Vec<Vec<Shade>> {
         [0, 180, 180],
     ];
     for (i, rgb) in ANCHORS.iter().enumerate() {
-        let srgb = Srgb::new(
-            rgb[0] as f32 / 255.0,
-            rgb[1] as f32 / 255.0,
-            rgb[2] as f32 / 255.0,
-        );
-        let okl: Oklab = Oklab::from_color(srgb);
-        consider(
-            &c3,
-            &mut best,
-            okl.l.clamp(0.0, 1.0),
-            okl.a.clamp(-0.4, 0.4),
-            okl.b.clamp(-0.4, 0.4),
-            1000 + i as u16,
-            0,
-        );
+        consider_srgb_byte(&c3, &mut best, *rgb, 1000 + i as u16, 0);
+    }
+    // One 8-bit exemplar per term the OKLab grid missed. Step 4 is enough to hit the
+    // terms that are ever a byte argmax; each term keeps only its best sample.
+    for r in (0..=255).step_by(4) {
+        for g in (0..=255).step_by(4) {
+            for b in (0..=255).step_by(4) {
+                consider_srgb_byte(&c3, &mut best, [r, g, b], 3000, 0);
+            }
+        }
     }
     best.into_iter()
         .map(|map| {
@@ -203,7 +212,8 @@ fn consider(
     bucket_l: u16,
     bucket_h: u16,
 ) {
-    let Some((idx, score)) = c3.argmax_term(lab_from_display_clipped_oklab(l, a, b)) else {
+    let rgb = display_bytes(l, a, b);
+    let Some((idx, score)) = argmax_bytes(c3, rgb) else {
         return;
     };
     let shade = Shade {
@@ -211,6 +221,7 @@ fn consider(
         a,
         b,
         score: score as f32,
+        rgb,
     };
     // Only keep the sample if the clamped color still reads as `idx` (anchors can clip).
     let slot = best[idx].entry((bucket_l, bucket_h)).or_insert(shade);
@@ -253,7 +264,109 @@ pub(crate) fn term_feasible(name: &str, lo: f32, hi: f32) -> bool {
 }
 
 fn shade_bytes(shade: Shade) -> [u8; 3] {
-    display_bytes(shade.l, shade.a, shade.b)
+    shade.rgb
+}
+
+fn consider_srgb_byte(
+    c3: &C3,
+    best: &mut [HashMap<(u16, u16), Shade>],
+    rgb: [u8; 3],
+    bucket_l: u16,
+    bucket_h: u16,
+) {
+    let srgb = Srgb::new(
+        rgb[0] as f32 / 255.0,
+        rgb[1] as f32 / 255.0,
+        rgb[2] as f32 / 255.0,
+    );
+    let okl: Oklab = Oklab::from_color(srgb);
+    consider(
+        c3,
+        best,
+        okl.l.clamp(0.0, 1.0),
+        okl.a.clamp(-0.4, 0.4),
+        okl.b.clamp(-0.4, 0.4),
+        bucket_l,
+        bucket_h,
+    );
+}
+
+fn argmax_bytes(c3: &C3, rgb: [u8; 3]) -> Option<(usize, f64)> {
+    argmax_srgb(
+        c3,
+        rgb[0] as f32 / 255.0,
+        rgb[1] as f32 / 255.0,
+        rgb[2] as f32 / 255.0,
+    )
+}
+
+fn round_bytes(srgb: &[f32], channel: usize) -> [u8; 3] {
+    let base = channel * 3;
+    [
+        (srgb[base] * 255.0).round().clamp(0.0, 255.0) as u8,
+        (srgb[base + 1] * 255.0).round().clamp(0.0, 255.0) as u8,
+        (srgb[base + 2] * 255.0).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+fn write_bytes(srgb: &mut [f32], channel: usize, rgb: [u8; 3]) {
+    let base = channel * 3;
+    srgb[base] = rgb[0] as f32 / 255.0;
+    srgb[base + 1] = rgb[1] as f32 / 255.0;
+    srgb[base + 2] = rgb[2] as f32 / 255.0;
+}
+
+/// Quantize free named channels to 8-bit sRGB. A channel whose rounded bytes no longer
+/// read as its name is replaced with a catalog swatch that does. No-op with no names.
+pub(crate) fn snap_named_srgb(
+    srgb: &mut [f32],
+    locked: &[bool],
+    luminance: &[f32],
+    indices: &[f32],
+) {
+    if !any_named(indices) {
+        return;
+    }
+    let c3 = C3::new();
+    let (lo, hi) = luminance_band(luminance);
+    let n = srgb.len() / 3;
+    let mut used: Vec<Vec<[u8; 3]>> = vec![Vec::new(); C3_TERM_STRS.len()];
+    let mut fix = vec![false; n];
+    for ch in 0..n {
+        let Some(want) = named_term(indices, ch) else {
+            continue;
+        };
+        let bytes = round_bytes(srgb, ch);
+        if locked.get(ch).copied().unwrap_or(false) {
+            used[want].push(bytes);
+            continue;
+        }
+        write_bytes(srgb, ch, bytes);
+        if argmax_bytes(&c3, bytes).map(|(idx, _)| idx) == Some(want) {
+            used[want].push(bytes);
+        } else {
+            fix[ch] = true;
+        }
+    }
+    for ch in 0..n {
+        if !fix[ch] {
+            continue;
+        }
+        let want = named_term(indices, ch).unwrap();
+        let distinct: Vec<Shade> = shades_for_name(want, lo, hi)
+            .into_iter()
+            .filter(|shade| !used[want].iter().any(|u| *u == shade.rgb))
+            .collect();
+        let Some(shade) = distinct.into_iter().max_by(|p, q| {
+            p.score
+                .partial_cmp(&q.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }) else {
+            continue;
+        };
+        write_bytes(srgb, ch, shade.rgb);
+        used[want].push(shade.rgb);
+    }
 }
 
 fn display_bytes(l: f32, a: f32, b: f32) -> [u8; 3] {
@@ -271,14 +384,9 @@ fn channel_bytes(oklab: &[f32], channel: usize) -> [u8; 3] {
 }
 
 fn channel_matches(c3: &C3, oklab: &[f32], channel: usize, want: usize) -> bool {
-    let base = channel * 3;
-    c3.argmax_term(lab_from_display_clipped_oklab(
-        oklab[base],
-        oklab[base + 1],
-        oklab[base + 2],
-    ))
-    .map(|(idx, _)| idx == want)
-    .unwrap_or(false)
+    argmax_bytes(c3, channel_bytes(oklab, channel))
+        .map(|(idx, _)| idx == want)
+        .unwrap_or(false)
 }
 
 fn pick_unused(shades: &[Shade], used: &[[u8; 3]], restart: u32, ordinal: usize) -> Option<Shade> {
@@ -504,12 +612,11 @@ pub fn reports_for_srgb(
     let n = srgb.len() / 3;
     let mut reports = Vec::with_capacity(n);
     for ch in 0..n {
-        let base = ch * 3;
-        let (reads_as, probability) =
-            match argmax_srgb(&c3, srgb[base], srgb[base + 1], srgb[base + 2]) {
-                Some((idx, score)) => (C3_TERM_STRS[idx].to_string(), score as f32),
-                None => (String::new(), 0.0),
-            };
+        let bytes = round_bytes(srgb, ch);
+        let (reads_as, probability) = match argmax_bytes(&c3, bytes) {
+            Some((idx, score)) => (C3_TERM_STRS[idx].to_string(), score as f32),
+            None => (String::new(), 0.0),
+        };
         let raw = names.get(ch).map(String::as_str).unwrap_or("");
         let norm = normalize_color_name(raw);
         let status = if norm.is_empty() {

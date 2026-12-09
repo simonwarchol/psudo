@@ -65,6 +65,18 @@ fn assert_met(result: &OptimizeStatusResult, channel: usize, name: &str, what: &
         "{}: reads as {}",
         what, result.reads_as[channel]
     );
+    let base = channel * 3;
+    let bytes = [0, 1, 2].map(|k| (result.srgb_linear[base + k] * 255.0).round() as u8);
+    for k in 0..3 {
+        let exact = bytes[k] as f32 / 255.0;
+        assert!(
+            (result.srgb_linear[base + k] - exact).abs() < 1e-6,
+            "{}: channel is not an 8-bit color",
+            what
+        );
+    }
+    let named = name_color(bytes[0] as f64, bytes[1] as f64, bytes[2] as f64);
+    assert_eq!(named.term, name, "{}: bytes read {}", what, named.term);
 }
 
 #[test]
@@ -253,4 +265,111 @@ fn named_channels_read_as_requested() {
         }
     }
     assert_eq!(reds.name_status[0], STATUS_MET, "first red should be met");
+    assert_met(&reds, 0, "red", "first red bytes");
+}
+
+const REACHABLE: [&str; 33] = [
+    "green",
+    "blue",
+    "purple",
+    "red",
+    "pink",
+    "yellow",
+    "orange",
+    "brown",
+    "teal",
+    "lightblue",
+    "grey",
+    "limegreen",
+    "magenta",
+    "lightgreen",
+    "cyan",
+    "darkgreen",
+    "olive",
+    "navyblue",
+    "lavender",
+    "black",
+    "tan",
+    "yellowgreen",
+    "maroon",
+    "darkpurple",
+    "salmon",
+    "peach",
+    "beige",
+    "mustard",
+    "mauve",
+    "lightpink",
+    "darkteal",
+    "white",
+    "offwhite",
+];
+
+#[test]
+fn reachable_names_are_the_byte_argmaxes() {
+    let got: std::collections::HashSet<String> =
+        color_names::reachable_color_names().into_iter().collect();
+    let missing: Vec<&str> = REACHABLE
+        .iter()
+        .copied()
+        .filter(|n| !got.contains(*n))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "missing reachable names: {}",
+        missing.join(", ")
+    );
+    for name in [
+        "hotpink",
+        "skyblue",
+        "turquoise",
+        "violet",
+        "gold",
+        "coral",
+        "crimson",
+    ] {
+        assert!(!got.contains(name), "{} should be unreachable", name);
+    }
+    assert_eq!(got.len(), REACHABLE.len());
+}
+
+#[test]
+fn met_names_survive_byte_rounding() {
+    let seed = vec![
+        0u16, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 0, 255, 255, 0,
+    ];
+    let out = run(
+        &seed,
+        &vec![0u16; 5],
+        &["blue", "teal", "red", "mustard", "red"],
+        [60, 92],
+    );
+    assert_met(&out, 0, "blue", "repro blue");
+    assert_met(&out, 1, "teal", "repro teal");
+    assert_met(&out, 2, "red", "repro red");
+    assert_met(&out, 3, "mustard", "repro mustard");
+    assert_met(&out, 4, "red", "repro second red");
+
+    let six = run(
+        &seed_a(6),
+        &vec![0u16; 6],
+        &["red", "green", "blue", "yellow", "magenta", "cyan"],
+        [60, 92],
+    );
+    for (i, name) in ["red", "green", "blue", "yellow", "magenta", "cyan"]
+        .iter()
+        .enumerate()
+    {
+        assert_met(&six, i, name, "repro six");
+    }
+
+    let white = run(
+        &seed_a(4),
+        &vec![0u16; 4],
+        &["white", "", "", ""],
+        [60, 100],
+    );
+    assert_met(&white, 0, "white", "repro white");
+
+    let hot = run(&seed_a(3), &vec![0u16; 3], &["hot pink", "", ""], [60, 92]);
+    assert_eq!(hot.name_status[0], color_names::STATUS_INFEASIBLE);
 }

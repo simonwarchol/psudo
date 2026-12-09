@@ -153,6 +153,9 @@ export function optimize_with_status(
 /** The 153 C3 color-name terms, in vocabulary order. */
 export function color_names(): Promise<string[]>;
 
+/** Terms that can be `met`: each is the C3 argmax of some 8-bit sRGB color. */
+export function reachable_color_names(): Promise<string[]>;
+
 /** Best C3 term for display sRGB in 0–255. */
 export function name_color(
   r: number,
