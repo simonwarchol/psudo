@@ -118,23 +118,42 @@ pub fn scaled_solver_iters(solver: PaletteArgminSolver, sa_budget: u32) -> u32 {
     }
 }
 
-fn clamp_param_component(param: &mut [f32], idx: usize, luminance_values: &[f32]) {
+fn clamp_param_component(
+    param: &mut [f32],
+    idx: usize,
+    luminance_values: &[f32],
+    color_name_indices: &[f32],
+) {
     let comp = idx % 3;
     if comp == 0 {
-        param[idx] = param[idx].clamp(luminance_values[0], luminance_values[1]);
+        // A named channel may leave the caller's band. C3's "magenta" lives near L 0.26,
+        // and white at L 1; both are outside the usual 0.60–0.92 window. Unnamed channels
+        // stay in the band, so a name-free run clamps exactly as before.
+        let named = crate::color_names::channel_is_named(color_name_indices, idx / 3);
+        let (lo, hi) = if named {
+            (0.0, 1.0)
+        } else {
+            (luminance_values[0], luminance_values[1])
+        };
+        param[idx] = param[idx].clamp(lo, hi);
     } else {
         param[idx] = param[idx].clamp(-0.4, 0.4);
     }
 }
 
-/// Project every channel into the OKLab search box: L ∈ `[lo, hi]`, a/b ∈ `[-0.4, 0.4]`.
-/// Nelder–Mead reflections are unbounded; without this, L can drift below the luminance floor.
-pub(crate) fn clamp_oklab_to_luminance_bounds(param: &mut [f32], luminance_values: &[f32]) {
+/// Project every channel into the OKLab search box: unnamed L ∈ `[lo, hi]`, named L ∈ `[0, 1]`,
+/// a/b ∈ `[-0.4, 0.4]`. Nelder–Mead reflections are unbounded; without this, L can drift
+/// below the luminance floor.
+pub(crate) fn clamp_oklab_to_luminance_bounds(
+    param: &mut [f32],
+    luminance_values: &[f32],
+    color_name_indices: &[f32],
+) {
     if luminance_values.len() < 2 {
         return;
     }
     for i in 0..param.len() {
-        clamp_param_component(param, i, luminance_values);
+        clamp_param_component(param, i, luminance_values, color_name_indices);
     }
 }
 
@@ -144,6 +163,7 @@ pub(crate) fn clamp_free_oklab_to_luminance_bounds(
     param: &mut [f32],
     luminance_values: &[f32],
     locked_colors: &[bool],
+    color_name_indices: &[f32],
 ) {
     if luminance_values.len() < 2 {
         return;
@@ -152,7 +172,7 @@ pub(crate) fn clamp_free_oklab_to_luminance_bounds(
         if locked_colors.get(i / 3).copied().unwrap_or(false) {
             continue;
         }
-        clamp_param_component(param, i, luminance_values);
+        clamp_param_component(param, i, luminance_values, color_name_indices);
     }
 }
 
@@ -174,6 +194,7 @@ fn build_nelder_mead_simplex(
     start: &[f32],
     pins: &LockedPins,
     luminance_values: &[f32],
+    color_name_indices: &[f32],
     seed: u64,
     perturb_scale: f32,
 ) -> Vec<Vec<f32>> {
@@ -186,8 +207,8 @@ fn build_nelder_mead_simplex(
             0 => 0.05 * s,
             _ => 0.08 * s,
         };
-        clamp_param_component(&mut v, i, luminance_values);
-        pins.enforce_saturation(&mut v, i / 3, &mut rng);
+        clamp_param_component(&mut v, i, luminance_values, color_name_indices);
+        pins.enforce_saturation_named(&mut v, i / 3, color_name_indices, &mut rng);
         simplex.push(v);
     }
     simplex
@@ -203,6 +224,8 @@ fn resolve_nm_start_param(
     start_oklab: &[f32],
     pins: &LockedPins,
     luminance_values: &[f32],
+    color_name_indices: &[f32],
+    c3: &crate::c3::C3,
     init_seed: u64,
     restart: u32,
     params: &PaletteSolverParams,
@@ -231,7 +254,7 @@ fn resolve_nm_start_param(
                         (jittered[base + 1] + rng.gen_range(-0.06f32..0.06)).clamp(-0.4, 0.4);
                     jittered[base + 2] =
                         (jittered[base + 2] + rng.gen_range(-0.06f32..0.06)).clamp(-0.4, 0.4);
-                    pins.enforce_saturation(&mut jittered, ch, rng);
+                    pins.enforce_saturation_named(&mut jittered, ch, color_name_indices, rng);
                 }
                 jittered
             }
@@ -247,6 +270,15 @@ fn resolve_nm_start_param(
     } else {
         sa_initial_oklab_for_restart(start_oklab, pins, luminance_values, init_seed, restart, rng)
     };
+    pins.apply_oklab(&mut out);
+    crate::color_names::apply_name_seeds(
+        &mut out,
+        pins.mask(),
+        luminance_values,
+        c3,
+        color_name_indices,
+        restart,
+    );
     pins.apply_oklab(&mut out);
     out
 }
@@ -289,8 +321,18 @@ impl Gradient for Loss {
             let mut p_minus = param.clone();
             p_plus[i] += eps;
             p_minus[i] -= eps;
-            clamp_param_component(&mut p_plus, i, &self.luminance_values);
-            clamp_param_component(&mut p_minus, i, &self.luminance_values);
+            clamp_param_component(
+                &mut p_plus,
+                i,
+                &self.luminance_values,
+                &self.color_name_indices,
+            );
+            clamp_param_component(
+                &mut p_minus,
+                i,
+                &self.luminance_values,
+                &self.color_name_indices,
+            );
             let f_plus = self.cost(&p_plus)?;
             let f_minus = self.cost(&p_minus)?;
             g[i] = (f_plus - f_minus) / (2.0 * eps);
@@ -361,6 +403,8 @@ pub fn run_palette_argmin_solver(
         start_oklab,
         &pins,
         luminance_values,
+        color_name_indices,
+        c3_instance.as_ref(),
         init_seed,
         restart,
         params,
@@ -381,7 +425,7 @@ pub fn run_palette_argmin_solver(
     let max_iters_u64 = max_iters as u64;
 
     let finish = |mut best_param: Vec<f32>| -> Result<(Vec<f32>, f32), Error> {
-        clamp_oklab_to_luminance_bounds(&mut best_param, luminance_values);
+        clamp_oklab_to_luminance_bounds(&mut best_param, luminance_values, color_name_indices);
         // The pin is the last word: the returned cost is the cost of the palette we return.
         pins.apply_oklab(&mut best_param);
         let excluded_set: HashSet<usize> = excluded_colors_indices
@@ -410,6 +454,7 @@ pub fn run_palette_argmin_solver(
                 &start_param,
                 &pins,
                 luminance_values,
+                color_name_indices,
                 init_seed.wrapping_add(0xBEEF),
                 params.nm_perturb_scale,
             );
@@ -484,7 +529,7 @@ pub fn study_postprocess_oklab(
         color_name_indices,
         base_seed.wrapping_add(0xA11CE),
     );
-    clamp_oklab_to_luminance_bounds(oklab, luminance_values);
+    clamp_oklab_to_luminance_bounds(oklab, luminance_values, color_name_indices);
 }
 
 /// Recompute breakdown after optimization (for benchmarks).
