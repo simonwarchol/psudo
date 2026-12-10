@@ -19,6 +19,32 @@ export function channel_gmm(
   n_runs?: number
 ): Promise<Float32Array>;
 
+export type ChannelGmmFitStatus = "ok" | "fallback-minmax" | "empty";
+
+export interface ChannelGmmStatusResult {
+  /**
+   * Fitted `[min, max]` when `status` is `ok` (same values as `channel_gmm`).
+   * Subsampled min and max when `status` is `fallback-minmax`.
+   * Empty when `status` is `empty`.
+   */
+  limits: Float32Array;
+  /** One entry for this channel. */
+  status: ChannelGmmFitStatus[];
+}
+
+/**
+ * Same arguments as `channel_gmm`. Read `status`: a successful fit can sit on
+ * the ends of the sample. `fallback-minmax` is the subsampled min and max, not
+ * 0–65535. `empty` leaves `limits` empty.
+ */
+export function channel_gmm_with_status(
+  array: Uint16Array,
+  subsample?: number,
+  tol?: number,
+  max_iter?: number,
+  n_runs?: number
+): Promise<ChannelGmmStatusResult>;
+
 /** Returns display-encoded sRGB values in [0, 1]. WASM defaults: max_iters=2700, confusion=32, spatial=false, num_restarts=18 (× n/3, max 40). luminance_values: recommended [60, 92] (OKLab L × 100). */
 export function optimize(
   colors: Uint16Array,

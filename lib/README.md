@@ -172,8 +172,13 @@ export function usePaletteOptimizer() {
 | `name_color(r, g, b)` | Best C3 term for a display sRGB triple in 0–255, with its probability |
 | `calculate_palette_loss` | Loss breakdown object for a palette + intensities |
 | `channel_gmm` | Per-channel GMM contrast limits from raw `Uint16Array` data; optional `subsample` (default 40000), `tol` (1e-6), `max_iter` (1000), `n_runs` (10) |
+| `channel_gmm_with_status` | Same arguments as `channel_gmm`, plus per-channel `ok` / `fallback-minmax` / `empty` |
 | `ln` | Log transform of intensity data |
 | `optimize_in_lens` | Lens-local confusion metric (scalar) |
+
+### `channel_gmm_with_status`
+
+Same arguments as `channel_gmm`. `status` has one entry for that channel. `ok` means `limits` is the fitted window, the same array `channel_gmm` returns. A fit can land on the ends of the sample, so those numbers are not a failure. `fallback-minmax` means the fit failed and `limits` is the min and max of the subsampled values (not the raw buffer, and not 0–65535). `channel_gmm` still returns an empty array in that case. `empty` means the subsample had no samples; `limits` stays empty, not 0–65535. Call once per channel and skip `empty`. A failed channel does not change a channel whose fit succeeded.
 
 ### `calculate_palette_loss`
 
