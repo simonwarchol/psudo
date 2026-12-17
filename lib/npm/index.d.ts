@@ -45,6 +45,31 @@ export function channel_gmm_with_status(
   n_runs?: number
 ): Promise<ChannelGmmStatusResult>;
 
+/**
+ * `channel_gmm` for float data, or any integer type widened to f32 (exact up
+ * to 2^24). Fits values above zero; NaN and infinities are ignored. Limits are
+ * in the input's units.
+ */
+export function channel_gmm_f32(
+  array: Float32Array,
+  subsample?: number,
+  tol?: number,
+  max_iter?: number,
+  n_runs?: number
+): Promise<Float32Array>;
+
+/**
+ * `channel_gmm_with_status` for a `Float32Array`. `fallback-minmax` uses the
+ * subsample's finite values; `empty` also means none were finite.
+ */
+export function channel_gmm_f32_with_status(
+  array: Float32Array,
+  subsample?: number,
+  tol?: number,
+  max_iter?: number,
+  n_runs?: number
+): Promise<ChannelGmmStatusResult>;
+
 /** Returns display-encoded sRGB values in [0, 1]. WASM defaults: max_iters=2700, confusion=32, spatial=false, num_restarts=18 (× n/3, max 40). luminance_values: recommended [60, 92] (OKLab L × 100). */
 export function optimize(
   colors: Uint16Array,

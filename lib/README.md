@@ -173,6 +173,8 @@ export function usePaletteOptimizer() {
 | `calculate_palette_loss` | Loss breakdown object for a palette + intensities |
 | `channel_gmm` | Per-channel GMM contrast limits from raw `Uint16Array` data; optional `subsample` (default 40000), `tol` (1e-6), `max_iter` (1000), `n_runs` (10) |
 | `channel_gmm_with_status` | Same arguments as `channel_gmm`, plus per-channel `ok` / `fallback-minmax` / `empty` |
+| `channel_gmm_f32` | `channel_gmm` for a `Float32Array`: float data, or 8/16-bit data widened to f32. Limits are in the input's units |
+| `channel_gmm_f32_with_status` | `channel_gmm_with_status` for a `Float32Array`. NaN and infinities are ignored; `empty` also means no finite values |
 | `ln` | Log transform of intensity data |
 | `optimize_in_lens` | Lens-local confusion metric (scalar) |
 

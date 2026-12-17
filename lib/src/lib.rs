@@ -1135,7 +1135,7 @@ fn gmm_options(
 }
 
 /// Existing subsample: random without replacement when the buffer is longer than `n`.
-fn subsample_channel(array: &[u16], n: usize, rng: &mut impl Rng) -> Vec<u16> {
+fn subsample_channel<T: Copy>(array: &[T], n: usize, rng: &mut impl Rng) -> Vec<T> {
     if array.len() > n {
         array.choose_multiple(rng, n).cloned().collect()
     } else {
@@ -1143,40 +1143,39 @@ fn subsample_channel(array: &[u16], n: usize, rng: &mut impl Rng) -> Vec<u16> {
     }
 }
 
-fn positive_intensities(sampled: &[u16]) -> Vec<f32> {
+fn positive_intensities(sampled: &[f32]) -> Vec<f32> {
     // Match Python: np.log(image_data[image_data > 0])
     #[cfg(target_arch = "wasm32")]
     {
         sampled
             .iter()
-            .filter_map(|&x| {
-                let v = x as f32;
-                if v > 0.0 && !v.is_nan() {
-                    Some(v)
-                } else {
-                    None
-                }
-            })
+            .copied()
+            .filter(|&v| v > 0.0 && v.is_finite())
             .collect()
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
         sampled
             .par_iter()
-            .filter_map(|&x| {
-                let v = x as f32;
-                if v > 0.0 && !v.is_nan() {
-                    Some(v)
-                } else {
-                    None
-                }
-            })
+            .copied()
+            .filter(|&v| v > 0.0 && v.is_finite())
             .collect()
     }
 }
 
+fn finite_min_max(sampled: &[f32]) -> Option<(f32, f32)> {
+    sampled
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(None, |acc, v| match acc {
+            None => Some((v, v)),
+            Some((lo, hi)) => Some((lo.min(v), hi.max(v))),
+        })
+}
+
 fn fit_channel_gmm(
-    sampled: &[u16],
+    sampled: &[f32],
     tol: f32,
     max_iter: u64,
     n_runs: u64,
@@ -1189,9 +1188,9 @@ fn fit_channel_gmm(
         return Err("too few positive intensities for 3-component GMM".into());
     }
 
-    let mut unique: HashSet<u16> = HashSet::new();
+    let mut unique: HashSet<u32> = HashSet::new();
     for &v in &vals {
-        unique.insert(v as u16);
+        unique.insert(v.to_bits());
         if unique.len() >= MIN_GMM_UNIQUE_POSITIVES {
             break;
         }
@@ -1290,10 +1289,11 @@ fn fit_channel_gmm(
     Ok(vec![vmin, vmax])
 }
 
-/// `empty` when nothing was subsampled. Otherwise the fit, or that subsample's
-/// min and max when the fit fails. Zeros in the subsample count; they were not
-/// removed before the fallback.
-fn outcome_for_sample(sampled: &[u16], tol: f32, max_iter: u64, n_runs: u64) -> (Vec<f32>, String) {
+/// `empty` when the subsample has no finite values (for integers: nothing was
+/// subsampled). Otherwise the fit, or the subsample's finite min and max when
+/// the fit fails. Zeros in the subsample count; they were not removed before
+/// the fallback.
+fn outcome_for_sample(sampled: &[f32], tol: f32, max_iter: u64, n_runs: u64) -> (Vec<f32>, String) {
     if sampled.is_empty() {
         log_gmm_fail("no positive intensities");
         return (Vec::new(), GMM_EMPTY.to_string());
@@ -1302,16 +1302,17 @@ fn outcome_for_sample(sampled: &[u16], tol: f32, max_iter: u64, n_runs: u64) -> 
         Ok(limits) => (limits, GMM_OK.to_string()),
         Err(reason) => {
             log_gmm_fail(&reason);
-            let lo = sampled.iter().copied().min().unwrap() as f32;
-            let hi = sampled.iter().copied().max().unwrap() as f32;
-            (vec![lo, hi], GMM_FALLBACK_MINMAX.to_string())
+            match finite_min_max(sampled) {
+                Some((lo, hi)) => (vec![lo, hi], GMM_FALLBACK_MINMAX.to_string()),
+                None => (Vec::new(), GMM_EMPTY.to_string()),
+            }
         }
     }
 }
 
 /// Channels are independent: one fit can fail while another is `ok`.
-fn channel_gmm_with_status_rng(
-    channels: &[&[u16]],
+fn channel_gmm_with_status_rng<T: Copy + Into<f32>>(
+    channels: &[&[T]],
     subsample: Option<u32>,
     tol: Option<f32>,
     max_iter: Option<u32>,
@@ -1322,12 +1323,23 @@ fn channel_gmm_with_status_rng(
     let mut limits = Vec::new();
     let mut status = Vec::with_capacity(channels.len());
     for channel in channels {
-        let sampled = subsample_channel(channel, subsample, rng);
+        let sampled: Vec<f32> = subsample_channel(channel, subsample, rng)
+            .into_iter()
+            .map(Into::into)
+            .collect();
         let (lim, st) = outcome_for_sample(&sampled, tol, max_iter, n_runs);
         limits.extend(lim);
         status.push(st);
     }
     ChannelGmmStatus { limits, status }
+}
+
+fn limits_if_ok(report: ChannelGmmStatus) -> Vec<f32> {
+    if report.status.get(0).map(String::as_str) == Some(GMM_OK) {
+        report.limits
+    } else {
+        Vec::new()
+    }
 }
 
 /// Fitted contrast limits, or an empty array when the fit fails or the channel is empty.
@@ -1339,16 +1351,25 @@ pub fn channel_gmm(
     max_iter: Option<u32>,
     n_runs: Option<u32>,
 ) -> Vec<f32> {
-    let report = gmm_status_from_rng(&[array], subsample, tol, max_iter, n_runs);
-    if report.status.get(0).map(String::as_str) == Some(GMM_OK) {
-        report.limits
-    } else {
-        Vec::new()
-    }
+    limits_if_ok(gmm_status_from_rng(&[array], subsample, tol, max_iter, n_runs))
 }
 
-fn gmm_status_from_rng(
-    channels: &[&[u16]],
+/// [`channel_gmm`] for float samples, or any integer type widened to `f32`
+/// (exact up to 2^24). Fits values above zero, like [`channel_gmm`]; NaN and
+/// infinities are ignored. Limits come back in the input's units.
+#[wasm_bindgen]
+pub fn channel_gmm_f32(
+    array: &[f32],
+    subsample: Option<u32>,
+    tol: Option<f32>,
+    max_iter: Option<u32>,
+    n_runs: Option<u32>,
+) -> Vec<f32> {
+    limits_if_ok(gmm_status_from_rng(&[array], subsample, tol, max_iter, n_runs))
+}
+
+fn gmm_status_from_rng<T: Copy + Into<f32>>(
+    channels: &[&[T]],
     subsample: Option<u32>,
     tol: Option<f32>,
     max_iter: Option<u32>,
@@ -1390,6 +1411,33 @@ pub fn channel_gmm_with_status(
 #[wasm_bindgen]
 pub fn channel_gmm_with_status(
     array: &[u16],
+    subsample: Option<u32>,
+    tol: Option<f32>,
+    max_iter: Option<u32>,
+    n_runs: Option<u32>,
+) -> ChannelGmmStatus {
+    gmm_status_from_rng(&[array], subsample, tol, max_iter, n_runs)
+}
+
+/// [`channel_gmm_with_status`] for [`channel_gmm_f32`]. `fallback-minmax` uses
+/// the subsample's finite values; `empty` also means none of them were finite.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn channel_gmm_f32_with_status(
+    channels: &[&[f32]],
+    subsample: Option<u32>,
+    tol: Option<f32>,
+    max_iter: Option<u32>,
+    n_runs: Option<u32>,
+) -> ChannelGmmStatus {
+    gmm_status_from_rng(channels, subsample, tol, max_iter, n_runs)
+}
+
+/// [`channel_gmm_with_status`] for [`channel_gmm_f32`]. `fallback-minmax` uses
+/// the subsample's finite values; `empty` also means none of them were finite.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub fn channel_gmm_f32_with_status(
+    array: &[f32],
     subsample: Option<u32>,
     tol: Option<f32>,
     max_iter: Option<u32>,
